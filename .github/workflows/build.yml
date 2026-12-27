@@ -1,0 +1,171 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Write index.html
+        run: |
+          cat > index.html <<'HTML_END'
+          <!DOCTYPE html>
+          <html lang="bn">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>তারকা খোঁজ</title>
+          <style>
+          :root{--bg:#1b1030;--card:#2a1c47;--text:#fff8ee;--muted:#bfb0da;--gold:#ffc53d}
+          *{box-sizing:border-box}
+          body{margin:0;background:var(--bg);color:var(--text);font-family:sans-serif;padding:16px;line-height:1.6}
+          h1{margin:8px 0 12px;font-size:2rem;color:var(--gold)}
+          form{display:flex;gap:8px}
+          input{flex:1;min-width:0;padding:12px;border-radius:8px;border:2px solid var(--gold);background:var(--card);color:var(--text);font-size:1rem}
+          button{padding:12px 16px;border:0;border-radius:8px;background:var(--gold);color:var(--bg);font-weight:bold;font-size:1rem}
+          .row{display:flex;gap:12px;align-items:center;width:100%;margin-top:10px;background:var(--card);color:var(--text);text-align:left;font-weight:normal}
+          img{width:64px;height:96px;object-fit:cover;border-radius:6px;background:#000;flex:none}
+          .big{width:140px;height:210px}
+          small,.muted{color:var(--muted)}
+          footer{margin-top:32px;font-size:.75rem;color:var(--muted)}
+          </style>
+          </head>
+          <body>
+          <h1>তারকা খোঁজ</h1>
+          <form id="f"><input id="q" placeholder="নায়ক বা নায়িকার নাম (ইংরেজিতে)"><button>খুঁজুন</button></form>
+          <p><label for="ph">অথবা তারকার ছবি দিন</label><br><input id="ph" type="file" accept="image/*"></p>
+          <div id="out"><p class="muted">যেমন: Shakib Khan, Shah Rukh Khan</p></div>
+          <footer>This product uses the TMDB API but is not endorsed or certified by TMDB.<br><button id="k">API key বদলান</button></footer>
+          <script>
+          const KEY = ''; // চাইলে এখানে TMDB API key বসান
+          const out = document.getElementById('out');
+          const esc = s => String(s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+          const pic = (p, cls = '') => p ? `<img class="${cls}" src="https://image.tmdb.org/t/p/w342${p}" alt="">` : `<img class="${cls}" alt="">`;
+
+          function askKey() {
+            out.innerHTML = '<p>TMDB API key দিন:</p><form id="kf"><input id="ki"><button>সেভ করুন</button></form>';
+            document.getElementById('kf').onsubmit = e => {
+              e.preventDefault();
+              localStorage.setItem('tmdb', document.getElementById('ki').value.trim());
+              out.innerHTML = '<p>সেভ হয়েছে। এখন নাম লিখে খুঁজুন।</p>';
+            };
+          }
+          async function api(path, params = '') {
+            const key = KEY || localStorage.getItem('tmdb');
+            const r = await fetch(`https://api.themoviedb.org/3${path}?api_key=${key}${params}`);
+            if (!r.ok) throw new Error(r.status === 401 ? 'API key ভুল। নিচের বোতাম দিয়ে ঠিক করুন।' : 'তথ্য আনা গেল না। আবার চেষ্টা করুন।');
+            return r.json();
+          }
+          async function run(job) {
+            if (!(KEY || localStorage.getItem('tmdb'))) return askKey();
+            out.innerHTML = '<p>খোঁজা হচ্ছে…</p>';
+            try { await job(); }
+            catch (e) { out.innerHTML = `<p>${e instanceof TypeError ? 'ইন্টারনেট সংযোগ দেখুন।' : esc(e.message)}</p>`; }
+          }
+          const search = q => run(async () => {
+            const d = await api('/search/person', '&query=' + encodeURIComponent(q));
+            out.innerHTML = d.results.length ? d.results.map(p =>
+              `<button class="row" data-id="${p.id}">${pic(p.profile_path)}<span><b>${esc(p.name)}</b><br><small>${esc(p.known_for_department)}</small></span></button>`
+            ).join('') : '<p>কাউকে পাওয়া যায়নি। বানান বদলে দেখুন।</p>';
+          });
+          const show = id => run(async () => {
+            const p = await api('/person/' + id, '&append_to_response=combined_credits');
+            const seen = new Set();
+            const works = p.combined_credits.cast
+              .filter(w => !seen.has(w.media_type + w.id) && seen.add(w.media_type + w.id))
+              .map(w => ({...w, date: w.release_date || w.first_air_date || ''}))
+              .sort((a, b) => b.date.localeCompare(a.date));
+            const list = (type, title) => {
+              const items = works.filter(w => w.media_type === type);
+              return `<h2>${title} (${items.length})</h2>` + items.map(w =>
+                `<div class="row">${pic(w.poster_path)}<span><b>${esc(w.title || w.name)}</b><br><small>${w.date.slice(0,4) || 'সাল জানা নেই'} ${esc(w.character)}</small></span></div>`
+              ).join('');
+            };
+            out.innerHTML = `${pic(p.profile_path, 'big')}<h2>${esc(p.name)}</h2>
+              <p>জন্ম: ${esc(p.birthday) || 'জানা নেই'}<br>জন্মস্থান: ${esc(p.place_of_birth) || 'জানা নেই'}</p>
+              <p class="muted">${esc(p.biography)}</p>${list('movie','মুভি')}${list('tv','নাটক ও সিরিজ')}`;
+            scrollTo(0, 0);
+          });
+          const enc = new TextEncoder();
+          const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+          const sha = async t => hex(await crypto.subtle.digest('SHA-256', enc.encode(t)));
+          const hmac = async (k, t) => crypto.subtle.sign('HMAC', await crypto.subtle.importKey('raw', k, {name:'HMAC', hash:'SHA-256'}, false, ['sign']), enc.encode(t));
+          async function sign(id, secret, body, date) {
+            const host = 'rekognition.us-east-1.amazonaws.com', day = date.slice(0, 8), type = 'application/x-amz-json-1.1', target = 'RekognitionService.RecognizeCelebrities';
+            const names = 'content-type;host;x-amz-date;x-amz-target';
+            const req = `POST\n/\n\ncontent-type:${type}\nhost:${host}\nx-amz-date:${date}\nx-amz-target:${target}\n\n${names}\n${await sha(body)}`;
+            const scope = `${day}/us-east-1/rekognition/aws4_request`;
+            let k = enc.encode('AWS4' + secret);
+            for (const part of [day, 'us-east-1', 'rekognition', 'aws4_request']) k = await hmac(k, part);
+            const sig = hex(await hmac(k, `AWS4-HMAC-SHA256\n${date}\n${scope}\n${await sha(req)}`));
+            return {url: `https://${host}/`, headers: {'Content-Type': type, 'X-Amz-Date': date, 'X-Amz-Target': target,
+              Authorization: `AWS4-HMAC-SHA256 Credential=${id}/${scope}, SignedHeaders=${names}, Signature=${sig}`}};
+          }
+          async function shrink(file) {
+            const img = await createImageBitmap(file), r = Math.min(1, 1600 / Math.max(img.width, img.height));
+            const c = document.createElement('canvas');
+            c.width = img.width * r; c.height = img.height * r;
+            c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+            return c.toDataURL('image/jpeg', 0.85).split(',')[1];
+          }
+          function askAws() {
+            out.innerHTML = '<p>AWS key দিন, তারপর ছবিটা আবার বাছুন:</p><form id="af"><input id="ai" placeholder="Access key ID"><input id="as" type="password" placeholder="Secret key"><button>সেভ</button></form>';
+            document.getElementById('af').onsubmit = e => {
+              e.preventDefault();
+              localStorage.setItem('awsId', document.getElementById('ai').value.trim());
+              localStorage.setItem('awsSecret', document.getElementById('as').value.trim());
+              out.innerHTML = '<p>সেভ হয়েছে।</p>';
+            };
+          }
+          document.getElementById('ph').onchange = e => {
+            const file = e.target.files[0];
+            e.target.value = '';
+            if (!file) return;
+            const id = localStorage.getItem('awsId'), secret = localStorage.getItem('awsSecret');
+            if (!id || !secret) return askAws();
+            run(async () => {
+              const body = JSON.stringify({Image: {Bytes: await shrink(file)}});
+              const q = await sign(id, secret, body, new Date().toISOString().replace(/[-:]|\.\d{3}/g, ''));
+              const r = await fetch(q.url, {method: 'POST', headers: q.headers, body});
+              if (!r.ok) throw new Error('ছবি যাচাই করা গেল না। AWS key ও অনুমতি দেখুন।');
+              const stars = (await r.json()).CelebrityFaces;
+              let html = '';
+              for (const c of stars) {
+                const imdb = (c.Urls.join(' ').match(/nm\d+/) || [])[0];
+                let p = imdb ? (await api('/find/' + imdb, '&external_source=imdb_id')).person_results[0] : null;
+                if (!p) p = (await api('/search/person', '&query=' + encodeURIComponent(c.Name))).results[0];
+                const label = `<b>${esc(c.Name)}</b><br><small>মিল ${Math.round(c.MatchConfidence)}%</small>`;
+                html += p ? `<button class="row" data-id="${p.id}">${pic(p.profile_path)}<span>${label}</span></button>` : `<div class="row"><span>${label}</span></div>`;
+              }
+              out.innerHTML = html || '<p>কোনো পরিচিত তারকা চেনা যায়নি। পরিষ্কার ছবি দিয়ে দেখুন।</p>';
+            });
+          };
+          document.getElementById('f').onsubmit = e => { e.preventDefault(); const q = document.getElementById('q').value.trim(); if (q) search(q); };
+          document.getElementById('k').onclick = () => { localStorage.removeItem('awsId'); localStorage.removeItem('awsSecret'); askKey(); };
+          out.onclick = e => { const b = e.target.closest('[data-id]'); if (b) show(b.dataset.id); };
+          </script>
+          </body>
+          </html>
+          HTML_END
+      - name: Prepare app
+        run: |
+          mkdir www && cp index.html www/
+          npm init -y
+          npm install @capacitor/core@7 @capacitor/android@7
+          npm install -D @capacitor/cli@7
+          npx cap init "Taroka Khoj" com.taroka.khoj --web-dir=www
+          npx cap add android
+      - name: Build
+        run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: taroka-khoj-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
